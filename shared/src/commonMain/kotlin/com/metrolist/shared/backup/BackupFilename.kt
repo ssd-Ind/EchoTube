@@ -18,8 +18,10 @@ private val BACKUP_TIMESTAMP_FORMAT =
         second()
     }
 
+const val DEFAULT_BACKUP_FILENAME_PREFIX = "echotube-backup"
+
 fun defaultBackupFilename(
-    prefix: String,
+    prefix: String = DEFAULT_BACKUP_FILENAME_PREFIX,
     instant: Instant = Clock.System.now(),
     timeZone: TimeZone = TimeZone.currentSystemDefault(),
 ): String = "$prefix-${BACKUP_TIMESTAMP_FORMAT.format(instant.toLocalDateTime(timeZone))}"

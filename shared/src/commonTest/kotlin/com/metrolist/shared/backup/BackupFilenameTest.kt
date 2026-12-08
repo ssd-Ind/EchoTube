@@ -7,18 +7,23 @@ import kotlin.time.Instant
 
 class BackupFilenameTest {
     @Test
+    fun defaultPrefixIsEchoTubeBackup() {
+        assertEquals("echotube-backup", DEFAULT_BACKUP_FILENAME_PREFIX)
+    }
+
+    @Test
     fun timestampPadsEveryFieldAndOmitsFractionalSeconds() {
         assertEquals(
-            "metrolist-backup-20260203-040506",
-            defaultBackupFilename("metrolist-backup", Instant.parse("2026-02-03T04:05:06.789Z"), TimeZone.UTC),
+            "echotube-backup-20260203-040506",
+            defaultBackupFilename(instant = Instant.parse("2026-02-03T04:05:06.789Z"), timeZone = TimeZone.UTC),
         )
     }
 
     @Test
     fun timestampUsesLocalDateAcrossTheYearBoundary() {
         assertEquals(
-            "metrolist-backup-20270101-000203",
-            defaultBackupFilename("metrolist-backup", Instant.parse("2026-12-31T23:02:03Z"), TimeZone.of("Europe/Warsaw")),
+            "echotube-backup-20270101-000203",
+            defaultBackupFilename(instant = Instant.parse("2026-12-31T23:02:03Z"), timeZone = TimeZone.of("Europe/Warsaw")),
         )
     }
 }

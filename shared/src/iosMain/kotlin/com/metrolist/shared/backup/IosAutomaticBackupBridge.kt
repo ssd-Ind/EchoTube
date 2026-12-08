@@ -23,7 +23,6 @@ import platform.Foundation.NSUserDomainMask
 import platform.Foundation.timeIntervalSince1970
 
 private const val AUTOMATIC_BACKUP_SETTINGS_CHANGED = "com.metrolist.automaticBackupSettingsChanged"
-private const val BACKUP_FILENAME_PREFIX = "metrolist-backup"
 private const val MAX_RETAINED_BACKUPS = 10
 private var activeAutomaticBackup: Job? = null
 
@@ -66,7 +65,7 @@ fun createIosAutomaticBackup(completion: (Boolean) -> Unit) {
                 }
                 val fileManager = NSFileManager.defaultManager
                 val backupDirectory = automaticBackupDirectory()
-                val destination = backupDirectory?.plus("/${defaultBackupFilename(BACKUP_FILENAME_PREFIX)}.zip")
+                val destination = backupDirectory?.plus("/${defaultBackupFilename()}.zip")
                 val succeeded =
                     runCatching {
                         check(

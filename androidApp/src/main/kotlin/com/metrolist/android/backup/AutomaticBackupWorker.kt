@@ -34,7 +34,7 @@ class AutomaticBackupWorker(
         if (!settings.autoBackupEnabled) return Result.success()
 
         val directory = File(applicationContext.filesDir, BACKUP_DIRECTORY)
-        val destination = File(directory, "${defaultBackupFilename(BACKUP_FILENAME_PREFIX)}.zip")
+        val destination = File(directory, "${defaultBackupFilename()}.zip")
         val backupResult =
             runCatching {
                 check(directory.isDirectory || directory.mkdirs()) { "Could not create automatic backup directory" }
@@ -76,7 +76,6 @@ class AutomaticBackupWorker(
     companion object {
         private val backupMutex = Mutex()
         private const val BACKUP_DIRECTORY = "automatic-backups"
-        private const val BACKUP_FILENAME_PREFIX = "metrolist-backup"
         private const val MAX_RETAINED_BACKUPS = 10
         private const val WORK_NAME = "automatic-backup"
         private const val PRUNE_WORK_NAME = "automatic-backup-prune"
