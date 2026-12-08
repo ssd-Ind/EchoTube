@@ -28,7 +28,6 @@
 - Synchronized lyrics with translation, romanization, and karaoke highlighting
 - Audio normalization, SponsorBlock, playback speed/pitch control, and custom equalizer
 - Casting to Google Cast, DLNA, and Listen Together sessions
-- Built-in in-app Privacy & Data Notice with zero external redirects
 
 <br>
 
