@@ -1,5 +1,14 @@
 package com.metrolist.shared.update
 
+const val ECHOTUBE_GITHUB_REPO = "ssd-Ind/EchoTube"
+const val ECHOTUBE_RELEASES_API_URL = "https://api.github.com/repos/$ECHOTUBE_GITHUB_REPO/releases?per_page=50"
+const val ECHOTUBE_LATEST_RELEASE_API_URL = "https://api.github.com/repos/$ECHOTUBE_GITHUB_REPO/releases/latest"
+const val ECHOTUBE_NIGHTLY_RELEASE_API_URL = "https://api.github.com/repos/$ECHOTUBE_GITHUB_REPO/releases/tags/$NIGHTLY_TAG"
+
+/** Strips the leading `v` and optional `-echotube` tag suffix from a GitHub release tag. */
+fun normalizeReleaseTagVersion(tagName: String): String =
+    tagName.removePrefix("v").removeSuffix("-echotube")
+
 data class ReleaseVersion(
     val major: Int,
     val minor: Int,

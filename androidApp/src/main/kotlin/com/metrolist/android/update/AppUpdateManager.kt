@@ -21,10 +21,13 @@ import com.metrolist.shared.generated.resources.updates_notification_text
 import com.metrolist.shared.generated.resources.updates_notification_title
 import com.metrolist.shared.network.sharedOkHttpClient
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.update.ECHOTUBE_NIGHTLY_RELEASE_API_URL
+import com.metrolist.shared.update.ECHOTUBE_RELEASES_API_URL
 import com.metrolist.shared.update.NIGHTLY_TAG
 import com.metrolist.shared.update.ReleaseVersion
 import com.metrolist.shared.update.checkNightly
 import com.metrolist.shared.update.followsNightlyUpdates
+import com.metrolist.shared.update.normalizeReleaseTagVersion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,13 +59,13 @@ data class GitHubRelease(
     @SerialName("target_commitish") val targetCommit: String? = null,
     val assets: List<GitHubReleaseAsset> = emptyList(),
 ) {
-    val version: String get() = tagName.removePrefix("v")
+    val version: String get() = normalizeReleaseTagVersion(tagName)
     val isNightly: Boolean get() = tagName == NIGHTLY_TAG && !draft
 
     /** Nightlies share one tag, so their package digest tells them apart. */
     val updateKey: String get() = if (isNightly) "$NIGHTLY_TAG:${apk?.digest}" else version
     val isPublishedStable: Boolean
-        get() = !draft && !prerelease && ReleaseVersion.parse(tagName)?.prerelease?.isEmpty() == true
+        get() = !draft && !prerelease && ReleaseVersion.parse(version)?.prerelease?.isEmpty() == true
     val apk: GitHubReleaseAsset?
         get() {
             val candidates =
@@ -72,10 +75,17 @@ data class GitHubRelease(
                         BLOCKED_APK_MARKERS.none { marker -> asset.name.contains(marker, ignoreCase = true) }
                 }
             val preferredNames =
-                PREFERRED_APK_NAMES + listOf("metrolist-android-$version.apk", "metrolist-android-$version-universal.apk")
+                PREFERRED_APK_NAMES +
+                    listOf(
+                        "EchoTube_$version.apk",
+                        "EchoTube_${version}_release.apk",
+                        "EchoTube-$version.apk",
+                        "echotube-android-$version.apk",
+                        "echotube-android-$version-universal.apk",
+                    )
             return preferredNames.firstNotNullOfOrNull { preferred ->
                 candidates.singleOrNull { it.name.equals(preferred, ignoreCase = true) }
-            }
+            } ?: candidates.singleOrNull()
         }
 }
 
@@ -123,8 +133,8 @@ enum class UpdateFailure { CHECK, NO_APK, DOWNLOAD, DIGEST, INSTALL }
 
 object AppUpdateManager {
     const val CHANNEL_ID = "updates"
-    private const val RELEASES_URL = "https://api.github.com/repos/MetrolistGroup/Metrolist/releases?per_page=50"
-    private const val NIGHTLY_RELEASE_URL = "https://api.github.com/repos/MetrolistGroup/Metrolist/releases/tags/$NIGHTLY_TAG"
+    private const val RELEASES_URL = ECHOTUBE_RELEASES_API_URL
+    private const val NIGHTLY_RELEASE_URL = ECHOTUBE_NIGHTLY_RELEASE_API_URL
     private const val NOTIFICATION_ID = 1400
     private const val MAX_APK_BYTES = 512L * 1024 * 1024
     private const val MIN_FREE_SPACE_BYTES = 16L * 1024 * 1024
@@ -158,14 +168,7 @@ object AppUpdateManager {
         networkEnabled: Boolean,
     ): GitHubRelease? {
         if (!BuildConfig.UPDATER_ENABLED) return null
-        if (Settings.shared.updateCacheSource != CACHE_SOURCE) {
-            Settings.shared.updateCacheSource = CACHE_SOURCE
-            Settings.shared.lastUpdateCheckAttemptTimestamp = 0L
-            Settings.shared.lastUpdateCheckTimestamp = 0L
-            Settings.shared.cachedAvailableUpdateJson = ""
-            Settings.shared.cachedUpdateReleasesJson = ""
-            Settings.shared.pendingUpdateReleaseJson = ""
-        }
+        ensureCacheSource()
         val now = System.currentTimeMillis()
         val lastAttempt = Settings.shared.lastUpdateCheckAttemptTimestamp
         val checkIsDue = lastAttempt !in 1..now || now - lastAttempt >= CHECK_INTERVAL_MILLIS
@@ -192,6 +195,7 @@ object AppUpdateManager {
     suspend fun loadReleaseHistory() =
         withContext(Dispatchers.IO) {
             operationMutex.withLock {
+                ensureCacheSource()
                 if (mutableReleases.value.isEmpty()) mutableReleases.value = cachedReleases()
             }
         }
@@ -204,6 +208,7 @@ object AppUpdateManager {
         withContext(Dispatchers.IO) {
             operationMutex.withLock {
                 if (!BuildConfig.UPDATER_ENABLED) return@withLock null
+                ensureCacheSource()
                 when (val active = mutableState.value) {
                     is AppUpdateState.Downloading -> {
                         return@withLock active.release
@@ -226,7 +231,7 @@ object AppUpdateManager {
                             .url(RELEASES_URL)
                             .header("Accept", "application/vnd.github+json")
                             .header("X-GitHub-Api-Version", "2022-11-28")
-                            .header("User-Agent", "Metrolist/${BuildConfig.VERSION_NAME}")
+                            .header("User-Agent", "EchoTube/${BuildConfig.VERSION_NAME}")
                             .build()
                     val allReleases =
                         client.newCall(request).execute().use { response ->
@@ -235,7 +240,7 @@ object AppUpdateManager {
                         }
                     val publicReleases =
                         allReleases
-                            .filter { release -> !release.draft && ReleaseVersion.parse(release.tagName) != null }
+                            .filter { release -> !release.draft && ReleaseVersion.parse(release.version) != null }
                             .sortedWith { left, right -> compareVersions(right.version, left.version) }
                     mutableReleases.value = publicReleases
                     if (!crashRecovery) Settings.shared.cachedUpdateReleasesJson = json.encodeToString(publicReleases)
@@ -284,7 +289,7 @@ object AppUpdateManager {
                 .url(NIGHTLY_RELEASE_URL)
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("User-Agent", "Metrolist/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "EchoTube/${BuildConfig.VERSION_NAME}")
                 .build()
         return client
             .newCall(request)
@@ -319,13 +324,13 @@ object AppUpdateManager {
                 check(asset.size in 1..MAX_APK_BYTES) { "Invalid update size" }
                 val updateDir = File(context.cacheDir, "updates").apply { mkdirs() }
                 updateDir.listFiles()?.forEach(File::delete)
-                val partial = File(updateDir, "Metrolist-${release.version}.apk.part")
-                val output = File(updateDir, "Metrolist-${release.version}.apk")
+                val partial = File(updateDir, "EchoTube-${release.version}.apk.part")
+                val output = File(updateDir, "EchoTube-${release.version}.apk")
                 val request =
                     Request
                         .Builder()
                         .url(asset.downloadUrl)
-                        .header("User-Agent", "Metrolist/${BuildConfig.VERSION_NAME}")
+                        .header("User-Agent", "EchoTube/${BuildConfig.VERSION_NAME}")
                         .build()
                 var downloaded = 0L
                 val call = client.newCall(request).also { activeDownload = it }
@@ -557,7 +562,7 @@ object AppUpdateManager {
     fun pendingReleaseForInstalledVersion(): GitHubRelease? =
         runCatching { json.decodeFromString<GitHubRelease>(Settings.shared.pendingUpdateReleaseJson) }
             .getOrNull()
-            ?.takeIf { it.version == BuildConfig.VERSION_NAME.removePrefix("v") }
+            ?.takeIf { it.version == normalizeReleaseTagVersion(BuildConfig.VERSION_NAME) }
 
     fun clearPendingRelease() {
         Settings.shared.pendingUpdateReleaseJson = ""
@@ -583,12 +588,25 @@ object AppUpdateManager {
         return result.available
     }
 
+    private fun ensureCacheSource() {
+        if (Settings.shared.updateCacheSource == CACHE_SOURCE) return
+        Settings.shared.updateCacheSource = CACHE_SOURCE
+        Settings.shared.lastUpdateCheckAttemptTimestamp = 0L
+        Settings.shared.lastUpdateCheckTimestamp = 0L
+        Settings.shared.cachedAvailableUpdateJson = ""
+        Settings.shared.cachedUpdateReleasesJson = ""
+        Settings.shared.pendingUpdateReleaseJson = ""
+        Settings.shared.updatePromptVersion = ""
+        Settings.shared.launchesSinceUpdatePrompt = 0
+        Settings.shared.lastNotifiedUpdateVersion = ""
+    }
+
     private fun cachedReleases(): List<GitHubRelease> =
         runCatching { json.decodeFromString<List<GitHubRelease>>(Settings.shared.cachedUpdateReleasesJson) }
             .getOrDefault(emptyList())
 
     fun releaseForInstalledVersion(): GitHubRelease? =
-        mutableReleases.value.firstOrNull { it.version == BuildConfig.VERSION_NAME.removePrefix("v") }
+        mutableReleases.value.firstOrNull { it.version == normalizeReleaseTagVersion(BuildConfig.VERSION_NAME) }
 
     private suspend fun notifyAvailable(
         context: Context,
@@ -710,12 +728,12 @@ object AppUpdateManager {
 }
 
 private const val CHECK_INTERVAL_MILLIS = 60 * 60 * 1_000L
-private const val CACHE_SOURCE = "github-releases-metrolist-v1"
+private const val CACHE_SOURCE = "github-releases-echotube-v1"
 private val PREFERRED_APK_NAMES =
     listOf(
-        "Metrolist.apk",
-        "Metrolist-Android-release.apk",
+        "EchoTube.apk",
+        "EchoTube-Android-release.apk",
         "androidApp-release.apk",
-        "nightly-Metrolist-Android-release.apk",
+        "nightly-EchoTube-Android-release.apk",
     )
 private val BLOCKED_APK_MARKERS = listOf("debug", "unsigned", "unaligned", "test", "benchmark")
