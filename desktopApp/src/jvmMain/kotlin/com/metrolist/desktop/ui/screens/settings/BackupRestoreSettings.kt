@@ -62,6 +62,7 @@ import com.metrolist.desktop.state.playback.validatedLocalMediaUrl
 import com.metrolist.desktop.utils.pickDesktopFile
 import com.metrolist.desktop.utils.saveDesktopFile
 import com.metrolist.shared.backup.AutoBackupFrequency
+import com.metrolist.shared.backup.DEFAULT_SETTINGS_FILENAME_PREFIX
 import com.metrolist.shared.backup.defaultBackupFilename
 import com.metrolist.shared.backup.foreignImportMessage
 import com.metrolist.shared.backup.importForeignBackup
@@ -111,7 +112,6 @@ import com.metrolist.shared.generated.resources.import_error_details_summary
 import com.metrolist.shared.generated.resources.import_error_details_title
 import com.metrolist.shared.generated.resources.import_error_empty_playlist
 import com.metrolist.shared.generated.resources.import_error_file_read_failed
-import com.metrolist.shared.generated.resources.import_error_load_failed
 import com.metrolist.shared.generated.resources.import_paste_amazon_hint
 import com.metrolist.shared.generated.resources.import_paste_amazon_prompt
 import com.metrolist.shared.generated.resources.import_paste_apple_music_hint
@@ -157,6 +157,19 @@ import com.metrolist.shared.generated.resources.restore_failed
 import com.metrolist.shared.generated.resources.restore_replaces_data
 import com.metrolist.shared.generated.resources.restoring_backup
 import com.metrolist.shared.generated.resources.sensitive_backup
+import com.metrolist.shared.generated.resources.settings_export_desc
+import com.metrolist.shared.generated.resources.settings_export_dialog_title
+import com.metrolist.shared.generated.resources.settings_export_failed
+import com.metrolist.shared.generated.resources.settings_export_import_title
+import com.metrolist.shared.generated.resources.settings_export_success
+import com.metrolist.shared.generated.resources.settings_export_title
+import com.metrolist.shared.generated.resources.settings_import_confirm_message
+import com.metrolist.shared.generated.resources.settings_import_confirm_title
+import com.metrolist.shared.generated.resources.settings_import_desc
+import com.metrolist.shared.generated.resources.settings_import_failed
+import com.metrolist.shared.generated.resources.settings_import_picker_title
+import com.metrolist.shared.generated.resources.settings_import_success
+import com.metrolist.shared.generated.resources.settings_import_title
 import com.metrolist.shared.generated.resources.youtube_music
 import com.metrolist.shared.playlistimport.ImportErrorKey
 import com.metrolist.shared.playlistimport.ImportException
@@ -170,6 +183,8 @@ import com.metrolist.shared.playlistimport.UniversalPlaylistParser
 import com.metrolist.shared.playlistimport.importErrorMessage
 import com.metrolist.shared.playlistimport.readPlaylistText
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.settings.exportPortableSettingsToStream
+import com.metrolist.shared.settings.importPortableSettingsFromStream
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.ui.components.AlertDialog
 import com.metrolist.shared.ui.components.Dialog
@@ -337,6 +352,7 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
     var showBackupWarning by remember { mutableStateOf(false) }
     var warningSeconds by remember { mutableIntStateOf(5) }
     var restoreFile by remember { mutableStateOf<File?>(null) }
+    var pendingSettingsImportFile by remember { mutableStateOf<File?>(null) }
     var automaticBackups by remember { mutableStateOf<List<File>>(emptyList()) }
     var showAutomaticBackupPicker by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
@@ -382,6 +398,8 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
     val appData = stringResource(Res.string.app_data)
     val restorePickerTitle = stringResource(Res.string.backup_picker_title)
     val createBackupDialogTitle = stringResource(Res.string.create_backup_dialog_title)
+    val exportSettingsDialogTitle = stringResource(Res.string.settings_export_dialog_title)
+    val importSettingsPickerTitle = stringResource(Res.string.settings_import_picker_title)
     val backupFilenamePrefix = stringResource(Res.string.backup_filename_prefix)
     val backupCreated = stringResource(Res.string.backup_created)
 
@@ -504,55 +522,17 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
             PlaylistImportStatusManager.attachJob(statusId, coroutineContext[Job]!!)
             liveProgressState = ImportProgressState.FetchingMetadata(initialSource)
             try {
-                val ytId = PlaylistImportManager.parsePlaylistId(trimmed)
-                if (ytId != null && (trimmed.contains("youtube.com") || trimmed.contains("youtu.be"))) {
-                    PlaylistImportStatusManager.updateProgress(statusId, ImportProgressState.FetchingMetadata("YouTube Music"))
-                    val ytResult = playlistImportManager.loadYouTubePlaylist(trimmed)
-                    ytResult
-                        .onSuccess { (title, songs, coverUrl) ->
-                            customPlaylistTitle = title
-                            val tracks =
-                                songs.map {
-                                    PlaylistImportManager.CsvTrack(
-                                        it.title,
-                                        it.artists.joinToString { a -> a.name },
-                                        it.id,
-                                    )
-                                }
-                            pendingImportData =
-                                ImportedPlaylistData(
-                                    title = title,
-                                    tracks = tracks,
-                                    source = getString(Res.string.youtube_music),
-                                    sourceYouTubePlaylistId = ytId,
-                                    coverUrl = coverUrl,
-                                )
-                            showDestinationPicker = true
-                            PlaylistImportStatusManager.clear(statusId)
-                        }.onFailure { err ->
-                            val msg = err.message ?: getString(Res.string.import_error_load_failed, trimmed)
-                            PlaylistImportStatusManager.fail(statusId, ImportProgressState.Failed(msg, err))
-                            errorDetails = msg to emptyList()
-                        }
-                } else {
-                    val parsedResult =
-                        UnifiedPlaylistImporter.parseFromInput(trimmed) { loaded, total ->
+                val data =
+                    playlistImportManager
+                        .prepareFromInput(trimmed) { loaded, total ->
                             val state = ImportProgressState.LoadingTracks(initialSource, loaded, total)
                             liveProgressState = state
                             PlaylistImportStatusManager.updateProgress(statusId, state)
-                        }
-                    parsedResult
-                        .onSuccess { data ->
-                            customPlaylistTitle = data.title
-                            pendingImportData = data
-                            showDestinationPicker = true
-                            PlaylistImportStatusManager.clear(statusId)
-                        }.onFailure { err ->
-                            val msg = importErrorMessage(err)
-                            PlaylistImportStatusManager.fail(statusId, ImportProgressState.Failed(msg, err))
-                            errorDetails = msg to emptyList()
-                        }
-                }
+                        }.getOrThrow()
+                customPlaylistTitle = data.title
+                pendingImportData = data
+                showDestinationPicker = true
+                PlaylistImportStatusManager.clear(statusId)
             } catch (e: CancellationException) {
                 PlaylistImportStatusManager.finishCancellation(statusId, e)
                 throw e
@@ -700,6 +680,61 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
                                     } finally {
                                         isBusy = false
                                     }
+                                }
+                            },
+                        ),
+                    ),
+            )
+
+            Material3SettingsGroup(
+                title = stringResource(Res.string.settings_export_import_title),
+                colorScheme = colorScheme,
+                searchKeywords = listOf("settings", "export", "import", "json", "preferences"),
+                items =
+                    listOf(
+                        Material3SettingsItem(
+                            title = { Text(stringResource(Res.string.settings_export_title)) },
+                            description = { Text(stringResource(Res.string.settings_export_desc)) },
+                            enabled = !isBusy,
+                            onClick = {
+                                scope.launch {
+                                    runCatching {
+                                        saveDesktopFile(
+                                            title = exportSettingsDialogTitle,
+                                            suggestedName = defaultBackupFilename(DEFAULT_SETTINGS_FILENAME_PREFIX),
+                                            extension = "json",
+                                        )
+                                    }.onSuccess { selected ->
+                                        val destination = selected ?: return@onSuccess
+                                        isBusy = true
+                                        val result =
+                                            withContext(Dispatchers.IO) {
+                                                runCatching {
+                                                    destination.outputStream().buffered().use { output ->
+                                                        appSettings.exportPortableSettingsToStream(output)
+                                                    }
+                                                }
+                                            }
+                                        isBusy = false
+                                        status =
+                                            result.fold(
+                                                onSuccess = { getString(Res.string.settings_export_success) },
+                                                onFailure = { getString(Res.string.settings_export_failed) },
+                                            )
+                                    }.onFailure { status = getString(Res.string.could_not_open_file_picker, it.message ?: "") }
+                                }
+                            },
+                        ),
+                        Material3SettingsItem(
+                            title = { Text(stringResource(Res.string.settings_import_title)) },
+                            description = { Text(stringResource(Res.string.settings_import_desc)) },
+                            enabled = !isBusy,
+                            onClick = {
+                                scope.launch {
+                                    runCatching {
+                                        pickDesktopFile(importSettingsPickerTitle, listOf("json"))
+                                    }.onSuccess { selected -> pendingSettingsImportFile = selected }
+                                        .onFailure { status = getString(Res.string.could_not_open_file_picker, it.message ?: "") }
                                 }
                             },
                         ),
@@ -923,6 +958,49 @@ fun BackupRestoreSettingsScreen(colorScheme: ColorScheme) {
             confirmButton = {
                 TextButton(onClick = { showAutomaticBackupPicker = false }) {
                     Text(stringResource(Res.string.close))
+                }
+            },
+        )
+    }
+
+    PopupContent(pendingSettingsImportFile) { file ->
+        AlertDialog(
+            onDismissRequest = { pendingSettingsImportFile = null },
+            title = { Text(stringResource(Res.string.settings_import_confirm_title)) },
+            text = { Text(stringResource(Res.string.settings_import_confirm_message)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingSettingsImportFile = null
+                        scope.launch {
+                            isBusy = true
+                            val result =
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        file.inputStream().buffered().use { input ->
+                                            appSettings.importPortableSettingsFromStream(input)
+                                        }
+                                    }
+                                }
+                            isBusy = false
+                            status =
+                                result.fold(
+                                    onSuccess = { count -> getString(Res.string.settings_import_success, count) },
+                                    onFailure = { error ->
+                                        getString(
+                                            Res.string.settings_import_failed,
+                                            error.message?.takeIf(String::isNotBlank) ?: "",
+                                        )
+                                    },
+                                )
+                        }
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(Res.string.settings_import_title)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSettingsImportFile = null }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(Res.string.cancel))
                 }
             },
         )

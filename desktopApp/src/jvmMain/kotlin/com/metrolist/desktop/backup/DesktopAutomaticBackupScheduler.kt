@@ -1,5 +1,6 @@
 package com.metrolist.desktop.backup
 
+import androidx.compose.runtime.snapshotFlow
 import com.metrolist.desktop.utils.AppLogger
 import com.metrolist.shared.backup.AutoBackupFrequency
 import com.metrolist.shared.backup.defaultBackupFilename
@@ -11,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -39,10 +41,7 @@ object DesktopAutomaticBackupScheduler {
             activeScope.launch {
                 previousJob?.join()
                 while (true) {
-                    if (settings.credentialsPending) {
-                        delay(CREDENTIAL_RECOVERY_POLL_MILLIS)
-                        continue
-                    }
+                    snapshotFlow { settings.credentialsPending }.first { !it }
                     if (pruningPending) {
                         val directory = File(XdgUtils.getXdgDataHome(), "metrolist/automatic-backups")
                         val pruneResult = withContext(Dispatchers.IO) { runCatching { pruneBackups(directory) } }

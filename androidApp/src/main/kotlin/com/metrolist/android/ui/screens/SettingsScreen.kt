@@ -68,6 +68,8 @@ import com.metrolist.android.utils.AppIcon
 import com.metrolist.android.utils.IconUtils
 import com.metrolist.android.utils.QuickFontManager
 import com.metrolist.android.utils.SentryManager
+import com.metrolist.android.utils.launchSafely
+import com.metrolist.android.utils.startActivitySafely
 import com.metrolist.android.viewmodels.HomeViewModel
 import com.metrolist.android.viewmodels.SearchViewModel
 import com.metrolist.shared.generated.resources.Res
@@ -246,7 +248,7 @@ fun SettingsScreen(
                 title = stringResource(Res.string.app_font_choose),
                 description = if (hasCustomFont) SharedPreferences.shared.androidCustomFontName else importCustomFontLabel,
                 onClick = {
-                    fontPicker.launch(arrayOf("*/*"))
+                    fontPicker.launchSafely(context, arrayOf("*/*"))
                 },
             ),
         )
@@ -373,7 +375,7 @@ fun SettingsScreen(
             }
         }
         val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
-        if (fallback.resolveActivity(context.packageManager) != null) context.startActivity(fallback)
+        context.startActivitySafely(fallback)
     }
 
     Box(Modifier.fillMaxSize()) {

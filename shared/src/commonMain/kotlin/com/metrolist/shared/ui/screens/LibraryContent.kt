@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.metrolist.shared.constants.AlbumFilter
 import com.metrolist.shared.constants.GridRowSpacing
 import com.metrolist.shared.constants.GridScreenPadding
 import com.metrolist.shared.constants.GridTileSpacing
@@ -88,11 +90,15 @@ import com.metrolist.shared.constants.gridTileColumns
 import com.metrolist.shared.generated.resources.Res
 import com.metrolist.shared.generated.resources.display_density
 import com.metrolist.shared.generated.resources.filter_downloaded
+import com.metrolist.shared.generated.resources.filter_library
+import com.metrolist.shared.generated.resources.library_albums_liked_empty
 import com.metrolist.shared.generated.resources.library_load_failed
+import com.metrolist.shared.generated.resources.liked
 import com.metrolist.shared.generated.resources.playlist_direction_ascending
 import com.metrolist.shared.generated.resources.playlist_direction_descending
 import com.metrolist.shared.generated.resources.song_count
 import com.metrolist.shared.generated.resources.try_again
+import com.metrolist.shared.generated.resources.you
 import com.metrolist.shared.model.AlbumItem
 import com.metrolist.shared.model.ArtistItem
 import com.metrolist.shared.model.EpisodeItem
@@ -262,6 +268,7 @@ fun LibraryContent(
     onSearchDescendingChange: (Boolean) -> Unit = {},
     onPlayAlbum: ((AlbumItem) -> Unit)? = null,
     presentation: LibraryPresentation = remember { LibraryPresentation() },
+    albumItems: List<AlbumItem>? = null,
 ) {
     val currentSongIdState = rememberUpdatedState(currentSongId)
     val isPlayingState = rememberUpdatedState(isPlaying)
@@ -277,15 +284,31 @@ fun LibraryContent(
     val contentFilterVersion by BlockedContent.version.collectAsStateWithLifecycle()
     val effectiveFilter = selectedFilter.takeUnless { it == LibraryFilter.PODCASTS && Settings.shared.hidePodcasts }
     val effectiveSortType = sortType.takeIf { it.isAvailableFor(effectiveFilter) } ?: LibrarySortType.RECENTLY_ADDED
+    val contentItems = albumItems?.takeIf { effectiveFilter == LibraryFilter.ALBUMS } ?: items
+    val showsLikedAlbums = effectiveFilter == LibraryFilter.ALBUMS && Settings.shared.albumFilter == AlbumFilter.LIKED
     val orderableItems =
-        remember(items, effectiveSortType) {
+        remember(items, contentItems, effectiveSortType) {
             if (effectiveSortType == LibrarySortType.MANUAL) {
-                items.filterNot { it is EpisodeItem || (it is SongItem && it.isPodcast) }
+                // Keep every library key available so moving an album preserves the other items' saved positions.
+                (items + contentItems)
+                    .distinctBy { HiddenLibraryItem.from(it).key }
+                    .filterNot { it is EpisodeItem || (it is SongItem && it.isPodcast) }
             } else {
                 emptyList()
             }
         }
-    var reorderOrder by remember(manualOrder) { mutableStateOf(manualOrder) }
+    val reorderOrderState = remember(manualOrder) { mutableStateOf(manualOrder) }
+    var reorderOrder by reorderOrderState
+    val pendingOrderState by rememberUpdatedState(reorderOrderState)
+    val savedManualOrder by rememberUpdatedState(manualOrder)
+    val saveManualOrder by rememberUpdatedState(onManualOrderChange)
+    // Drags save on release; keep swaps from a drag cut short by leaving the screen.
+    DisposableEffect(Unit) {
+        onDispose {
+            val pending = pendingOrderState.value
+            if (pending != savedManualOrder) saveManualOrder(pending)
+        }
+    }
     val reorderEnabled = effectiveSortType == LibrarySortType.MANUAL && searchQuery.isBlank()
     val artistAliases =
         if (effectiveSortType == LibrarySortType.NAME && (effectiveFilter == null || effectiveFilter == LibraryFilter.ARTISTS)) {
@@ -295,7 +318,7 @@ fun LibraryContent(
         }
     val presentationInput =
         remember(
-            items,
+            contentItems,
             effectiveFilter,
             hiddenItemKeys,
             effectiveSortType,
@@ -307,7 +330,7 @@ fun LibraryContent(
             artistAliases,
         ) {
             LibraryPresentationInput(
-                items,
+                contentItems,
                 effectiveFilter,
                 hiddenItemKeys,
                 effectiveSortType,
@@ -391,6 +414,7 @@ fun LibraryContent(
         fun moveItem(
             from: YTItem,
             to: YTItem,
+            persist: Boolean = true,
         ) {
             scrollState.requestScrollToItem(scrollState.firstVisibleItemIndex, scrollState.firstVisibleItemScrollOffset)
             reorderOrder =
@@ -402,7 +426,7 @@ fun LibraryContent(
                     HiddenLibraryItem.from(to).key,
                 )
             haptics.perform(HapticEvent.DRAG_SNAP)
-            onManualOrderChange(reorderOrder)
+            if (persist) onManualOrderChange(reorderOrder)
         }
         val sizedGrid = isGridView && useGridItemSize && pinchColumns == 0
         val gridGap = if (isGridView) (14 - (if (pinchColumns > 0) pinchColumns else gridColumns) * 2).dp else 8.dp
@@ -452,9 +476,14 @@ fun LibraryContent(
                             if (reorderEnabled) {
                                 val fromItem = searchedItems.firstOrNull { it.libraryReorderKey == from.key }
                                 val toItem = searchedItems.firstOrNull { it.libraryReorderKey == to.key }
-                                if (fromItem != null && toItem != null) moveItem(fromItem, toItem)
+                                if (fromItem != null && toItem != null) moveItem(fromItem, toItem, persist = false)
                             }
                         }
+                    // Saving on every swap re-prepares the list mid-drag and makes the rows jump, so save once the drag ends.
+                    val dragging = reorderState.isAnyItemDragging
+                    LaunchedEffect(dragging) {
+                        if (!dragging && reorderOrder != manualOrder) onManualOrderChange(reorderOrder)
+                    }
                     val reorderScrollConnection =
                         remember(reorderState) { LibraryReorderScrollConnection { reorderState.isAnyItemDragging } }
                     DragScrollableGrid(
@@ -548,7 +577,19 @@ fun LibraryContent(
                                         }
                                     } else {
                                         Text(
-                                            if (searchQuery.isNotBlank()) text.searchNoResults else text.empty,
+                                            when {
+                                                searchQuery.isNotBlank() -> {
+                                                    text.searchNoResults
+                                                }
+
+                                                showsLikedAlbums -> {
+                                                    stringResource(Res.string.library_albums_liked_empty)
+                                                }
+
+                                                else -> {
+                                                    text.empty
+                                                }
+                                            },
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                         )
@@ -687,6 +728,23 @@ private fun LibraryHeader(
             modifier = Modifier.padding(top = 1.dp),
             contentPadding = PaddingValues(horizontal = 2.dp),
         )
+        if (selectedFilter == LibraryFilter.ALBUMS) {
+            ChipShelf(
+                options = AlbumFilter.entries,
+                selectedOption = Settings.shared.albumFilter,
+                onSelectionChange = { filter -> filter?.let { Settings.shared.albumFilter = it } },
+                label = {
+                    stringResource(
+                        when (it) {
+                            AlbumFilter.LIKED -> Res.string.liked
+                            AlbumFilter.LIBRARY -> Res.string.filter_library
+                        },
+                    )
+                },
+                selectionRequired = true,
+                contentPadding = PaddingValues(horizontal = 2.dp),
+            )
+        }
         Row(
             // LazyVerticalGrid supplies unbounded height, which can inflate expressive buttons under release optimizations.
             Modifier.fillMaxWidth().height(SplitButtonDefaults.MediumContainerHeight),
@@ -987,7 +1045,11 @@ private fun LibraryItem(
             is PlaylistItem -> {
                 listOfNotNull(
                     parseDisplayCount(item.songCount)?.let { pluralStringResource(Res.plurals.song_count, it, it) },
-                    item.author?.let { ArtistNameAliases.resolve(null, it) }?.takeIf(String::isNotBlank),
+                    if (item.isLocal) {
+                        stringResource(Res.string.you)
+                    } else {
+                        item.author?.let { ArtistNameAliases.resolve(null, it) }?.takeIf(String::isNotBlank)
+                    },
                 ).joinToString(" • ")
             }
 

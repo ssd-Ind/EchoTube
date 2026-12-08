@@ -80,8 +80,10 @@ import com.metrolist.android.spotifyimport.SpotifyPlaylistPickerSheet
 import com.metrolist.android.spotifyimport.SpotifyPlaylistPreviewSheet
 import com.metrolist.android.spotifyimport.androidSpotifyImportManager
 import com.metrolist.android.ui.component.AdaptiveModalBottomSheet
+import com.metrolist.android.utils.launchSafely
 import com.metrolist.shared.amazonmusicimport.AmazonMusicImportManager
 import com.metrolist.shared.backup.AutoBackupFrequency
+import com.metrolist.shared.backup.DEFAULT_SETTINGS_FILENAME_PREFIX
 import com.metrolist.shared.backup.defaultBackupFilename
 import com.metrolist.shared.backup.foreignImportMessage
 import com.metrolist.shared.backup.importForeignBackup
@@ -187,6 +189,17 @@ import com.metrolist.shared.generated.resources.restore_stage_restarting_app
 import com.metrolist.shared.generated.resources.restore_stage_stopping_app
 import com.metrolist.shared.generated.resources.restore_stage_validating_database
 import com.metrolist.shared.generated.resources.restore_stage_verifying_database
+import com.metrolist.shared.generated.resources.settings_export_desc
+import com.metrolist.shared.generated.resources.settings_export_failed
+import com.metrolist.shared.generated.resources.settings_export_import_title
+import com.metrolist.shared.generated.resources.settings_export_success
+import com.metrolist.shared.generated.resources.settings_export_title
+import com.metrolist.shared.generated.resources.settings_import_confirm_message
+import com.metrolist.shared.generated.resources.settings_import_confirm_title
+import com.metrolist.shared.generated.resources.settings_import_desc
+import com.metrolist.shared.generated.resources.settings_import_failed
+import com.metrolist.shared.generated.resources.settings_import_success
+import com.metrolist.shared.generated.resources.settings_import_title
 import com.metrolist.shared.generated.resources.spotify_import_skipped_playlists
 import com.metrolist.shared.generated.resources.unknown
 import com.metrolist.shared.generated.resources.youtube_music
@@ -202,6 +215,8 @@ import com.metrolist.shared.playlistimport.PlaylistImportStatusManager
 import com.metrolist.shared.playlistimport.UnifiedPlaylistImporter
 import com.metrolist.shared.playlistimport.importErrorMessage
 import com.metrolist.shared.settings.Settings
+import com.metrolist.shared.settings.exportPortableSettingsToStream
+import com.metrolist.shared.settings.importPortableSettingsFromStream
 import com.metrolist.shared.spotifyimport.SpotifyImportManager
 import com.metrolist.shared.state.GlobalYouTubeRepository
 import com.metrolist.shared.tidalimport.TidalImportManager
@@ -313,6 +328,7 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
     val controlsEnabled = !isBusy && activeImport?.isRunning != true
 
     var restoreUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingSettingsImportUri by remember { mutableStateOf<Uri?>(null) }
     var automaticBackups by remember { mutableStateOf(emptyList<File>()) }
     var showAutomaticBackupPicker by remember { mutableStateOf(false) }
     var automaticBackupToRestore by remember { mutableStateOf<File?>(null) }
@@ -397,6 +413,8 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
 
     val backupSuccess = stringResource(Res.string.backup_create_success)
     val backupFailed = stringResource(Res.string.backup_create_failed)
+    val settingsExportSuccess = stringResource(Res.string.settings_export_success)
+    val settingsExportFailed = stringResource(Res.string.settings_export_failed)
     val backupFilenamePrefix = stringResource(Res.string.backup_filename_prefix)
     val fileSource = stringResource(Res.string.import_provider_file)
     val spotifySource = stringResource(Res.string.import_provider_spotify)
@@ -438,6 +456,39 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
                     Toast.makeText(context, if (result.isSuccess) backupSuccess else backupFailed, Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+
+    val exportSettingsLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.CreateDocument("application/json"),
+        ) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    isBusy = true
+                    val result =
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                context.contentResolver.openOutputStream(uri)?.use { output ->
+                                    appSettings.exportPortableSettingsToStream(output)
+                                } ?: error("Could not open settings file")
+                            }
+                        }
+                    isBusy = false
+                    Toast
+                        .makeText(
+                            context,
+                            if (result.isSuccess) settingsExportSuccess else settingsExportFailed,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                }
+            }
+        }
+
+    val importSettingsLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri != null) pendingSettingsImportUri = uri
         }
 
     val recoveryExportSuccess = stringResource(Res.string.legacy_recovery_export_success)
@@ -548,7 +599,7 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
 
     fun openPlaylistFile() {
         returnToImportInput = ::openPlaylistFile
-        filePickerLauncher.launch(playlistFileTypes)
+        filePickerLauncher.launchSafely(context, playlistFileTypes)
     }
 
     fun startUnifiedImport(
@@ -683,30 +734,10 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
                 source = initialSource,
                 type = PlaylistImportPreparationType.IMPORT_DATA,
             ) { update ->
-                val ytId = PlaylistImportManager.parsePlaylistId(trimmed)
-                if (ytId != null && (trimmed.contains("youtube.com") || trimmed.contains("youtu.be"))) {
-                    update(ImportProgressState.FetchingMetadata(youtubeSource))
-                    val (title, songs, coverUrl) = playlistImportManager.loadYouTubePlaylist(trimmed).getOrThrow()
-                    ImportedPlaylistData(
-                        title = title,
-                        tracks =
-                            songs.map {
-                                PlaylistImportManager.CsvTrack(
-                                    it.title,
-                                    it.artists.joinToString { artist -> artist.name },
-                                    it.id,
-                                )
-                            },
-                        source = youtubeSource,
-                        sourceYouTubePlaylistId = PlaylistImportManager.parsePlaylistId(trimmed),
-                        coverUrl = coverUrl,
-                    )
-                } else {
-                    UnifiedPlaylistImporter
-                        .parseFromInput(trimmed) { loaded, total ->
-                            update(ImportProgressState.LoadingTracks(initialSource, loaded, total))
-                        }.getOrThrow()
-                }
+                playlistImportManager
+                    .prepareFromInput(trimmed) { loaded, total ->
+                        update(ImportProgressState.LoadingTracks(initialSource, loaded, total))
+                    }.getOrThrow()
             },
         )
     }
@@ -822,7 +853,7 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
                     enabled = warningSeconds == 0,
                     onClick = {
                         showBackupWarning = false
-                        runCatching { createBackupLauncher.launch("${defaultBackupFilename(backupFilenamePrefix)}.zip") }
+                        createBackupLauncher.launchSafely(context, "${defaultBackupFilename(backupFilenamePrefix)}.zip")
                     },
                     shapes = ButtonDefaults.shapes(),
                 ) {
@@ -877,6 +908,58 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
         )
     }
 
+    PopupContent(pendingSettingsImportUri) { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingSettingsImportUri = null },
+            title = { Text(stringResource(Res.string.settings_import_confirm_title)) },
+            text = { Text(stringResource(Res.string.settings_import_confirm_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingSettingsImportUri = null
+                        scope.launch {
+                            isBusy = true
+                            val result =
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        context.contentResolver.openInputStream(uri)?.use { input ->
+                                            appSettings.importPortableSettingsFromStream(input)
+                                        } ?: error("Could not open settings file")
+                                    }
+                                }
+                            isBusy = false
+                            result.fold(
+                                onSuccess = { count ->
+                                    Toast
+                                        .makeText(
+                                            context,
+                                            getString(Res.string.settings_import_success, count),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                },
+                                onFailure = { error ->
+                                    restoreError =
+                                        getString(
+                                            Res.string.settings_import_failed,
+                                            error.message?.takeIf(String::isNotBlank) ?: getString(Res.string.restore_error_unknown),
+                                        )
+                                },
+                            )
+                        }
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) {
+                    Text(stringResource(Res.string.settings_import_title))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSettingsImportUri = null }, shapes = ButtonDefaults.shapes()) {
+                    Text(androidStringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
     PopupVisibility(visible = showAutomaticBackupPicker) {
         AlertDialog(
             onDismissRequest = { showAutomaticBackupPicker = false },
@@ -903,9 +986,7 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
                 TextButton(
                     onClick = {
                         showAutomaticBackupPicker = false
-                        runCatching {
-                            restoreLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                        }
+                        restoreLauncher.launchSafely(context, arrayOf("application/zip", "application/octet-stream", "*/*"))
                     },
                 ) {
                     Text(stringResource(Res.string.restore_backup))
@@ -1950,11 +2031,10 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
                                 if (automaticBackups.isNotEmpty()) {
                                     showAutomaticBackupPicker = true
                                 } else {
-                                    runCatching {
-                                        restoreLauncher.launch(
-                                            arrayOf("application/zip", "application/octet-stream", "*/*"),
-                                        )
-                                    }
+                                    restoreLauncher.launchSafely(
+                                        context,
+                                        arrayOf("application/zip", "application/octet-stream", "*/*"),
+                                    )
                                 }
                             }
                         },
@@ -1965,7 +2045,7 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
                             description = stringResource(Res.string.legacy_recovery_export_desc),
                             enabled = controlsEnabled,
                             onClick = {
-                                runCatching { exportRecoveryLauncher.launch("${defaultBackupFilename(backupFilenamePrefix)}-v13.zip") }
+                                exportRecoveryLauncher.launchSafely(context, "${defaultBackupFilename(backupFilenamePrefix)}-v13.zip")
                             },
                         )
                     },
@@ -1979,11 +2059,49 @@ fun BackupRestoreScreen(onNavigateBack: () -> Unit) {
                             },
                         enabled = controlsEnabled,
                         onClick = {
-                            runCatching {
-                                foreignImportLauncher.launch(
-                                    arrayOf("application/zip", "application/octet-stream", "*/*"),
-                                )
-                            }
+                            foreignImportLauncher.launchSafely(
+                                context,
+                                arrayOf("application/zip", "application/octet-stream", "*/*"),
+                            )
+                        },
+                    ),
+                ),
+        )
+
+        SettingsSubScreenGroup(
+            title = stringResource(Res.string.settings_export_import_title),
+            items =
+                listOf(
+                    SettingsSubScreenItem(
+                        title = stringResource(Res.string.settings_export_title),
+                        description =
+                            if (isBusy) {
+                                stringResource(Res.string.backup_restore_busy)
+                            } else {
+                                stringResource(Res.string.settings_export_desc)
+                            },
+                        enabled = controlsEnabled,
+                        onClick = {
+                            exportSettingsLauncher.launchSafely(
+                                context,
+                                "${defaultBackupFilename(DEFAULT_SETTINGS_FILENAME_PREFIX)}.json",
+                            )
+                        },
+                    ),
+                    SettingsSubScreenItem(
+                        title = stringResource(Res.string.settings_import_title),
+                        description =
+                            if (isBusy) {
+                                stringResource(Res.string.backup_restore_busy)
+                            } else {
+                                stringResource(Res.string.settings_import_desc)
+                            },
+                        enabled = controlsEnabled,
+                        onClick = {
+                            importSettingsLauncher.launchSafely(
+                                context,
+                                arrayOf("application/json", "text/plain", "*/*"),
+                            )
                         },
                     ),
                 ),

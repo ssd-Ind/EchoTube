@@ -19,6 +19,7 @@ private val BACKUP_TIMESTAMP_FORMAT =
     }
 
 const val DEFAULT_BACKUP_FILENAME_PREFIX = "echotube-backup"
+const val DEFAULT_SETTINGS_FILENAME_PREFIX = "echotube-settings"
 
 fun defaultBackupFilename(
     prefix: String = DEFAULT_BACKUP_FILENAME_PREFIX,
